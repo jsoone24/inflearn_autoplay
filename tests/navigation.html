@@ -1,0 +1,235 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Local navigation test</title>
+<style>
+  #room { container-type:inline-size; }
+  .compact { display:none; }
+  @container (max-width: 740px) {
+    .wide { display:none; }
+    .compact { display:inline-block; }
+  }
+  video { width:160px; height:90px; }
+</style>
+<div id="room"></div>
+<img hidden src="/hold" alt="">
+<script src="/auto-next.js"></script>
+<script>
+const room = document.getElementById('room');
+const toggle = document.querySelector('html > button');
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const passed = [];
+const clicks = [];
+document.addEventListener('click', event => {
+  const control = event.target.closest('[data-action]');
+  if (control) clicks.push(control.dataset.action);
+  if (event.target.closest('a[href]')) event.preventDefault();
+});
+function check(name, condition) {
+  if (!condition) throw Error(name + ' / clicks=' + clicks.join(','));
+  passed.push(name);
+}
+async function until(condition, message) {
+  const deadline = Date.now() + 7000;
+  while (!condition()) {
+    if (Date.now() >= deadline) throw Error(message + ' / clicks=' + clicks.join(','));
+    await delay(50);
+  }
+}
+function unit(type, id, markup) {
+  history.replaceState({}, '', '?courseId=demo&type=' + type + '&unitId=' + id);
+  room.innerHTML = markup;
+}
+const nav = '<div><button class="compact" aria-label="다음 수업으로 이동" data-action="compact-next">▶</button>' +
+  '<div class="wide"><button>이전</button><button data-action="wide-next">다음</button></div></div>';
+const start = '<button data-action="generate">퀴즈 생성하기</button>';
+const player = '<div id="player-container"><video muted playsinline preload="auto" src="/silence.wav"></video></div>';
+function row(id, action) {
+  return '<li data-unit-id="' + id + '"><div role="region" data-dd-action-name="수업 유닛변경" data-action="' + action + '">' +
+    '<button data-dd-action-name="유닛 완료 버튼" data-action="completion">완료</button><p class="unit-title">수업</p></div></li>';
+}
+function section(expanded, groupId, rows) {
+  return '<div><button data-accordion-control="true" aria-expanded="' + expanded + '" aria-controls="' + groupId +
+    '" data-action="section-' + groupId + '">섹션</button><ul id="' + groupId + '">' + rows + '</ul></div>';
+}
+async function expectActions(name, from, actions) {
+  await until(() => clicks.length >= from + actions.length, name);
+  check(name, clicks.slice(from).join('|') === actions.join('|'));
+}
+async function endedLesson(id, markup) {
+  unit('LECTURE', id, player + markup);
+  const video = room.querySelector('video');
+  await video.play();
+  await until(() => video.ended, 'media did not end');
+}
+async function alternativeControls() {
+  let from = clicks.length;
+  await endedLesson(11, '<span id="go">다음 강의로 이동</span><div tabindex="0" role="link" aria-labelledby="go" data-action="labelled">▷</div>');
+  await expectActions('accessible labelled link control', from, ['labelled']);
+  from = clicks.length;
+  await endedLesson(12, '<button aria-label="이전 수업으로 이동">◀</button>' +
+    '<button data-action="icon-only"><svg data-icon="forward-step"></svg></button>');
+  await expectActions('icon-only next in previous/next pair', from, ['icon-only']);
+  from = clicks.length;
+  await endedLesson(13,
+    '<a rel="next" href="https://example.invalid/" data-action="external">다음</a>' +
+    '<a rel="next" href="?courseId=other&amp;unitId=14" data-action="wrong-course">다음</a>' +
+    '<a rel="next" href="?courseId=demo&amp;unitId=13" data-action="same-unit">다음</a>' +
+    '<a rel="next" href="?courseId=demo&amp;unitId=14" data-action="relation">계속</a>');
+  await expectActions('only a same-course next link with a different unit is followed', from, ['relation']);
+
+  from = clicks.length;
+  unit('LECTURE', 14, player);
+  const removed = room.querySelector('video');
+  removed.addEventListener('ended', () => {
+    removed.remove();
+    setTimeout(() => room.insertAdjacentHTML('beforeend',
+      '<button title="다음 강의: 예제" data-action="late-end">▶</button>'), 250);
+  });
+  await removed.play();
+  await expectActions('real ended event survives player unmount and delayed action', from, ['late-end']);
+}
+async function curriculumOnly() {
+  let from = clicks.length;
+  await endedLesson(80, '<button title="커리큘럼" data-action="outline">☰</button>' +
+    '<nav aria-label="페이지네이션"><button>이전</button><button data-action="pager">다음</button></nav>');
+  room.querySelector('[data-action="outline"]').onclick = () => {
+    history.replaceState({}, '', location.href + '&tab=curriculum');
+    setTimeout(() => {
+      room.insertAdjacentHTML('beforeend', '<div data-accordion>' + section(true, 'first', row(80,'current')) +
+        section(false, 'second', '') + '</div>');
+      room.querySelector('[data-action="section-second"]').onclick = event => {
+        event.currentTarget.setAttribute('aria-expanded','true');
+        setTimeout(() => {
+          document.getElementById('second').innerHTML = row(9,'next-row') + row(160,'later-row');
+          room.querySelector('[data-action="next-row"]').onclick = () => unit('LECTURE', 9, player);
+        }, 180);
+      };
+    }, 180);
+  };
+  await expectActions('missing next control opens curriculum, expands only adjacent section and navigates', from,
+    ['outline','section-second','next-row']);
+  check('actual route change goes to immediate row despite non-sequential IDs',
+    new URL(location.href).searchParams.get('unitId') === '9');
+
+  from = clicks.length;
+  await endedLesson(31, '<nav aria-label="Curriculum"><ol>' +
+    '<li><a href="?courseId=demo&amp;unitId=31" aria-current="page">현재</a></li>' +
+    '<li><a href="?courseId=demo&amp;unitId=5" data-action="ordered-link">수업 B</a></li>' +
+    '<li><a href="?courseId=demo&amp;unitId=99" data-action="wrong-row">수업 C</a></li></ol></nav>');
+  await expectActions('link-only curriculum in displayed order', from, ['ordered-link']);
+
+  from = clicks.length;
+  const ambiguousPager = '<div><button>이전</button><button data-action="pager">다음</button></div>';
+  await endedLesson(40, ambiguousPager + '<div data-accordion>' + section(true,'active',row(40,'current') +
+    '<li data-unit-id="41" data-locked="true"><span class="unit-title" data-action="locked">잠긴 수업</span></li>' +
+    row(42,'after-locked')) + '</div>');
+  await delay(3600);
+  check('a locked immediate row is not crossed', clicks.length === from);
+  await endedLesson(42, ambiguousPager + '<div data-accordion>' + section(true,'last',row(41,'previous') + row(42,'final')) + '</div>');
+  await until(() => toggle.textContent.includes('다음 수업 대기'), 'last unit does not show waiting state');
+  check('last unit stops without wrapping', clicks.length === from);
+  check('ambiguous pager cannot override known end or locked row', !clicks.includes('pager'));
+  await endedLesson(43, '<nav aria-label="페이지네이션"><button>이전</button><button data-action="pager">다음</button></nav>');
+  await delay(2100);
+  check('no course destination leaves unrelated pager alone', clicks.length === from);
+  from = clicks.length;
+  unit('LECTURE', 74, player + ambiguousPager + '<ul>' + row(74,'current') + row(22,'adjacent-video') + row(11,'later-row') + '</ul>');
+  const lastVideo = room.querySelector('video');
+  await lastVideo.play();
+  await expectActions('ended lecture with no next control uses unlabelled list of actual unit rows', from, ['adjacent-video']);
+  from = clicks.length;
+  await endedLesson(77, '<h1>진행 중인 단원</h1><nav aria-label="강의 커리큘럼"><ol>' +
+    '<li aria-current="page">진행 중인 단원</li><li><a data-action="semantic-row" href="?courseId=demo&amp;unitId=55">다음 단원 제목</a></li></ol></nav>');
+  await expectActions('aria-current matched against the current title', from, ['semantic-row']);
+  from = clicks.length;
+  await endedLesson(91, '<button aria-label="다음 수업으로 이동" data-action="after-draft">▶</button><textarea>임시 메모</textarea>');
+  await delay(2000);
+  check('unsent note is preserved', clicks.length === from);
+  room.querySelector('textarea').value = '';
+  await expectActions('navigation resumes after a draft is cleared', from, ['after-draft']);
+}
+async function run() {
+  check('toggle shows manifest version', toggle?.textContent.includes('v1.4.0'));
+  check('off on first install', toggle?.getAttribute('aria-pressed') === 'false');
+  await endedLesson(100, nav);
+  await delay(2000);
+  check('off ignores video end', clicks.length === 0);
+  room.innerHTML = '';
+  toggle.click();
+  check('opt in persisted', localStorage.getItem('inflearn-auto-next-enabled-v2') === 'true');
+  const compactFirst = room.clientWidth <= 740;
+  unit('LECTURE', 1, player + nav);
+  const first = room.querySelector('video');
+  await first.play();
+  await delay(220);
+  check('playing lecture stays put', !first.paused && !first.ended && !clicks.length);
+  first.pause();
+  await delay(300);
+  check('paused lecture stays put', first.paused && !first.ended && !clicks.length);
+  await first.play();
+  await until(() => first.ended, 'media did not finish');
+  room.style.width = compactFirst ? '1050px' : '380px';
+  room.insertAdjacentHTML('beforeend', '<button hidden data-action="hidden">퀴즈 풀러가기</button><button data-action="enter">퀴즈 풀러가기</button>');
+  await delay(2400);
+  check('quiz prompt blocks other navigation', !clicks.length);
+  unit('QUIZ', 2, nav + start + player);
+  await room.querySelector('video').play();
+  await delay(3300);
+  check('no action on quiz landing even with ended media', !clicks.length);
+  await endedLesson(101, '<a rel="next" href="?courseId=demo&amp;type=QUIZ&amp;unitId=99" data-action="quiz-link">다음 수업</a>');
+  await delay(2200);
+  check('quiz links ignored', !clicks.length);
+  await endedLesson(103, '<ol>' + row(103,'current') +
+    '<li data-unit-id="104" data-unit-type="QUIZ"><span class="unit-title" data-action="quiz-row">확인</span></li>' +
+    row(105, 'after-quiz') + '</ol>');
+  await delay(2200);
+  check('no quiz row selection or skipping ahead', !clicks.length);
+  history.replaceState({}, '', '/course/lecture');
+  Object.defineProperty(document, 'hidden', {value: true, configurable: true});
+  await endedLesson(102, nav);
+  await delay(2100);
+  check('hidden tab stays on the ended lesson', !clicks.length);
+  delete document.hidden;
+  document.dispatchEvent(new Event('visibilitychange'));
+  await expectActions('singular lecture route', 0, [compactFirst ? 'wide-next' : 'compact-next']);
+  history.replaceState({}, '', '/courses/lecture');
+  unit('LECTURE', 3, player + nav);
+  await delay(1700);
+  check('new lecture is not skipped', clicks.length === 1);
+  room.style.width = compactFirst ? '380px' : '1050px';
+  const second = room.querySelector('video');
+  await second.play();
+  await until(() => second.ended, 'second media did not finish');
+  await until(() => clicks.length >= 2, 'missing navigation fallback');
+  check('ended lecture with no overlay uses lesson navigation', clicks[1] === (compactFirst ? 'compact-next' : 'wide-next'));
+  unit('QUIZ', 4, '<button data-action="submit">답안 제출</button>' + nav);
+  await delay(1900);
+  check('started quiz untouched', clicks.length === 2);
+  unit('QUIZ', 5, start + '<button disabled aria-label="다음 수업으로 이동" data-action="disabled">▶</button>');
+  await delay(450);
+  check('unavailable final navigation is ignored', clicks.length === 2);
+  room.insertAdjacentHTML('beforeend', '<button data-action="stray">다음</button>');
+  // Put a standalone pagination action outside the previous/next navigation group.
+  await delay(350);
+  check('unrelated next ignored', clicks.length === 2);
+  toggle.click();
+  await endedLesson(6, nav);
+  await delay(1400);
+  check('off suppresses course changes', clicks.length === 2 && localStorage.getItem('inflearn-auto-next-enabled-v2') === 'false');
+  room.insertAdjacentHTML('beforeend', '<dialog open aria-modal="true"><button data-action="dialog">닫기</button></dialog>');
+  toggle.click();
+  await delay(450);
+  check('open modal protects underlying controls', clicks.length === 2);
+  room.querySelector('dialog').remove();
+  await until(() => clicks.length >= 3, 'did not resume after modal closed');
+  check('resumes after modal closes', clicks[2] === (compactFirst ? 'compact-next' : 'wide-next'));
+  check('quiz generation and submission never clicked', !clicks.includes('generate') && !clicks.includes('submit'));
+  await alternativeControls();
+  await curriculumOnly();
+  check('no completion, quiz creation, submission or unrelated row actions',
+    !clicks.some(action => ['completion','generate','submit','wrong-row','pager','locked','after-locked','later-row'].includes(action)));
+}
+run().then(() => ({ok:true})).catch(error => ({ok:false,error:String(error)})).then(async result => {
+  await fetch('/result', {method:'POST', body:JSON.stringify({...result,width:innerWidth,passed,clicks})});
+});
+</script>

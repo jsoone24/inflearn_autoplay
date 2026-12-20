@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "자동 넘김 – 인프런용 비공식 확장",
+  "version": "1.4.0",
+  "description": "인프런에서 영상이 끝나면 같은 강좌의 다음 수업으로 이동합니다. 처음에는 꺼져 있으며 퀴즈를 인식하면 멈춥니다.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.inflearn.com/course/lecture*",
+        "https://www.inflearn.com/courses/lecture*",
+        "https://inflearn.com/course/lecture*",
+        "https://inflearn.com/courses/lecture*",
+        "https://biz.inflearn.com/course/lecture*",
+        "https://biz.inflearn.com/courses/lecture*"
+      ],
+      "js": [
+        "auto-next.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
